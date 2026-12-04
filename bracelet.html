@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Test bracelet J2208A</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.55 -apple-system,"Segoe UI",Roboto,Arial,sans-serif; background:#f4f6fa; color:#10274f; }
+  header { background:#10274f; color:#fff; padding:22px 24px; }
+  header h1 { margin:0 0 4px; font-size:19px; }
+  header p { margin:0; font-size:13px; color:#c6d2e6; }
+  main { max-width:940px; margin:0 auto; padding:20px 16px 60px; }
+  section { background:#fff; border:1px solid #dde3ee; border-radius:12px; padding:16px 18px; margin-bottom:16px; }
+  h2 { font-size:15px; margin:0 0 10px; text-transform:uppercase; letter-spacing:.04em; color:#41506b; }
+  button { font:inherit; padding:9px 15px; border-radius:9px; border:1px solid #10274f; background:#10274f; color:#fff; cursor:pointer; margin:0 8px 8px 0; }
+  button.ghost { background:#fff; color:#10274f; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  a.button { display:inline-block; font:inherit; padding:9px 15px; border-radius:9px; background:#0f7a53; color:#fff; text-decoration:none; margin:0 8px 8px 0; }
+  code, pre, .mono { font-family:Consolas,ui-monospace,monospace; font-size:12.5px; }
+  pre { background:#0d1b33; color:#d7e3f7; padding:12px; border-radius:9px; max-height:260px; overflow:auto; white-space:pre-wrap; word-break:break-word; }
+  table { width:100%; border-collapse:collapse; font-size:13.5px; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid #e6ebf4; }
+  th { color:#41506b; font-weight:600; }
+  .hint { font-size:13px; color:#41506b; }
+  .warn { background:#fff4e5; border:1px solid #f0c48a; border-radius:9px; padding:12px 14px; font-size:13.5px; }
+  .ok { color:#0f7a53; font-weight:600; }
+  .ko { color:#b42318; font-weight:600; }
+  input[type=text] { font:inherit; padding:8px 10px; border:1px solid #c9d3e3; border-radius:8px; width:320px; max-width:100%; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Test du bracelet J2208A</h1>
+  <p>Lecture réelle du bracelet par le navigateur, sans installation. Les mesures lues sont ensuite visibles dans l'application.</p>
+</header>
+<main>
+
+<section id="support">
+  <h2>1. Navigateur</h2>
+  <p id="support-line" class="hint">Vérification…</p>
+</section>
+
+<section>
+  <h2>2. Connexion</h2>
+  <div class="row">
+    <button id="scan">Rechercher un bracelet</button>
+    <button id="disconnect" class="ghost" disabled>Déconnecter</button>
+  </div>
+  <p class="hint" id="device-line">Aucun appareil connecté.</p>
+  <p class="hint">Choisis le bracelet dans la liste (son nom contient souvent J2208, Y68, H66 ou une adresse MAC). Mets-le à portée et réveille-le en touchant l'écran.</p>
+</section>
+
+<section>
+  <h2>3. Services exposés par le bracelet</h2>
+  <p class="hint">Ce que le bracelet déclare réellement. C'est la première chose à vérifier : le protocole attendu est le service <code>fff0</code> avec écriture <code>fff6</code> et notifications <code>fff7</code>.</p>
+  <table id="services"><tbody><tr><td class="hint">Pas encore connecté.</td></tr></tbody></table>
+</section>
+
+<section>
+  <h2>4. Lecture</h2>
+  <div class="row">
+    <button id="settime" disabled>Régler l'heure</button>
+    <button id="readhr" disabled>Lire fréquence cardiaque</button>
+    <button id="readspo2" disabled>Lire SpO₂</button>
+    <button id="readhist" disabled>Lire l'historique</button>
+  </div>
+  <p class="hint" id="action-line"></p>
+  <h2 style="margin-top:16px">Trames échangées</h2>
+  <pre id="log">(rien pour l'instant)</pre>
+  <div class="row">
+    <input type="text" id="manual" placeholder="Trame manuelle, ex. 55 00 00 ... 16 octets en hexadécimal"/>
+    <button id="send" class="ghost" disabled>Envoyer</button>
+    <button id="clearlog" class="ghost">Vider le journal</button>
+  </div>
+</section>
+
+<section>
+  <h2>5. Mesures décodées</h2>
+  <table id="decoded"><tbody><tr><td class="hint">Aucune mesure lue pour l'instant.</td></tr></tbody></table>
+  <div class="row" style="margin-top:12px">
+    <button id="send-app" disabled>Envoyer ces mesures dans l'application</button>
+    <a class="button" href="/ma-sante">Ouvrir Ma santé</a>
+  </div>
+  <p class="hint" id="send-line"></p>
+</section>
+
+</main>
+<script>
+(function () {
+  'use strict';
+
+  var SERVICE_UUID = '0000fff0-0000-1000-8000-00805f9b34fb';
+  var WRITE_UUID = '0000fff6-0000-1000-8000-00805f9b34fb';
+  var NOTIFY_UUID = '0000fff7-0000-1000-8000-00805f9b34fb';
+  var FRAME_SIZE = 16, SEGMENT_SIZE = 10;
+  var CMD_SET_TIME = 0x01, CMD_HEART_RATE = 0x55, CMD_SPO2 = 0x66;
+  var MODE_RECENT = 0x00, MODE_CONTINUE = 0x02;
+  var STORE_KEY = 'telesuivi.demo.deviceReadings';
+
+  var device = null, writeChar = null, notifyChar = null;
+  var notifications = [];
+  var decoded = [];
+  var listening = false;
+
+  var $ = function (id) { return document.getElementById(id); };
+  function log(line) {
+    var box = $('log');
+    if (box.textContent === "(rien pour l'instant)") box.textContent = '';
+    box.textContent += line + '\n';
+    box.scrollTop = box.scrollHeight;
+  }
+  function hex(bytes) {
+    var out = [];
+    for (var i = 0; i < bytes.length; i += 1) out.push((bytes[i] < 16 ? '0' : '') + bytes[i].toString(16));
+    return out.join(' ');
+  }
+
+  // ---- codec, identical to mobile/src/ble/j2208a/frames.ts -----------------
+  function checksum(bytes) {
+    var total = 0;
+    for (var i = 0; i < FRAME_SIZE - 1; i += 1) total += bytes[i] || 0;
+    return total & 0xff;
+  }
+  function frame(command, payload) {
+    payload = payload || [];
+    var bytes = new Uint8Array(FRAME_SIZE);
+    bytes[0] = command & 0x7f;
+    for (var i = 0; i < payload.length && i < FRAME_SIZE - 2; i += 1) bytes[i + 1] = payload[i] & 0xff;
+    bytes[FRAME_SIZE - 1] = checksum(bytes);
+    return bytes;
+  }
+  function intToBcd(value) { return ((Math.floor(value / 10) & 0x0f) << 4) | (value % 10 & 0x0f); }
+  function bcdToInt(value) {
+    var high = (value >> 4) & 0x0f, low = value & 0x0f;
+    return high <= 9 && low <= 9 ? high * 10 + low : -1;
+  }
+  function timeFrame(now) {
+    return frame(CMD_SET_TIME, [
+      intToBcd(now.getFullYear() % 100), intToBcd(now.getMonth() + 1), intToBcd(now.getDate()),
+      intToBcd(now.getHours()), intToBcd(now.getMinutes()), intToBcd(now.getSeconds())
+    ]);
+  }
+  function parsePage(bytes, command) {
+    var metric = command === CMD_SPO2 ? 'spo2' : 'heart_rate';
+    if (bytes.length < SEGMENT_SIZE) return { records: [], ended: true };
+    var records = [];
+    var now = Date.now();
+    for (var base = 0; base + SEGMENT_SIZE <= bytes.length; base += SEGMENT_SIZE) {
+      if (bytes[base] !== command) continue;
+      var recordId = (bytes[base + 1] || 0) | ((bytes[base + 2] || 0) << 8);
+      var year = 2000 + bcdToInt(bytes[base + 3] || 0);
+      var month = bcdToInt(bytes[base + 4] || 0), day = bcdToInt(bytes[base + 5] || 0);
+      var hour = bcdToInt(bytes[base + 6] || 0), minute = bcdToInt(bytes[base + 7] || 0), second = bcdToInt(bytes[base + 8] || 0);
+      var value = bytes[base + 9] || 0;
+      if (!recordId || year < 2020 || month < 1 || month > 12 || day < 1 || day > 31) continue;
+      if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) continue;
+      var plausible = metric === 'heart_rate' ? (value >= 30 && value <= 250) : (value >= 1 && value <= 100);
+      if (!plausible) continue;
+      var measuredAt = new Date(year, month - 1, day, hour, minute, second).getTime();
+      if (!isFinite(measuredAt) || measuredAt > now + 3600000) continue;
+      records.push({ metric: metric, value: value, measuredAt: measuredAt, recordId: recordId });
+    }
+    return { records: records, ended: false };
+  }
+
+  // ---- UI ------------------------------------------------------------------
+  function refresh() {
+    var connected = !!device && device.gatt && device.gatt.connected;
+    $('disconnect').disabled = !connected;
+    ['settime', 'readhr', 'readspo2', 'readhist', 'send'].forEach(function (id) {
+      $(id).disabled = !connected || !writeChar;
+    });
+    $('send-app').disabled = decoded.length === 0;
+  }
+
+  function supported() {
+    if (!navigator.bluetooth) {
+      $('support-line').innerHTML = '<span class="ko">Ce navigateur ne gère pas le Bluetooth.</span> Ouvre cette page dans <strong>Microsoft Edge</strong> ou <strong>Google Chrome</strong> sur ce PC.';
+      $('scan').disabled = true;
+      return false;
+    }
+    $('support-line').innerHTML = '<span class="ok">Bluetooth disponible.</span> Le navigateur demandera l\'autorisation à la première connexion.';
+    return true;
+  }
+
+  function showDevice() {
+    if (!device) { $('device-line').textContent = 'Aucun appareil connecté.'; return; }
+    $('device-line').innerHTML = 'Connecté à <strong>' + (device.name || '(sans nom)') + '</strong> · <span class="mono">' + device.id + '</span>';
+  }
+
+  function showServices(services) {
+    var body = $('services').tBodies[0];
+    body.innerHTML = '';
+    if (!services.length) {
+      body.innerHTML = '<tr><td class="hint">Le bracelet n\'a exposé aucun service lisible par cette page.</td></tr>';
+      return;
+    }
+    services.forEach(function (service) {
+      service.characteristics.forEach(function (characteristic) {
+        var tr = document.createElement('tr');
+        var isKey = characteristic.uuid === WRITE_UUID || characteristic.uuid === NOTIFY_UUID;
+        tr.innerHTML = '<td class="mono">' + service.uuid + '</td><td class="mono">' + characteristic.uuid + '</td><td>' +
+          characteristic.properties.join(', ') + '</td><td>' + (isKey ? '<span class="ok">utilisé</span>' : '') + '</td>';
+        body.appendChild(tr);
+      });
+    });
+  }
+
+  function showDecoded() {
+    var body = $('decoded').tBodies[0];
+    if (!decoded.length) { body.innerHTML = '<tr><td class="hint">Aucune mesure lue pour l\'instant.</td></tr>'; refresh(); return; }
+    body.innerHTML = '<tr><th>Mesure</th><th>Valeur</th><th>Horodatage du bracelet</th><th>Identifiant</th></tr>';
+    decoded.slice().reverse().forEach(function (record) {
+      var tr = document.createElement('tr');
+      tr.innerHTML = '<td>' + (record.metric === 'spo2' ? 'SpO₂' : 'Fréquence cardiaque') + '</td>' +
+        '<td>' + record.value + (record.metric === 'spo2' ? ' %' : ' bpm') + '</td>' +
+        '<td>' + new Date(record.measuredAt).toLocaleString() + '</td>' +
+        '<td class="mono">' + record.recordId + '</td>';
+      body.appendChild(tr);
+    });
+    refresh();
+  }
+
+  // ---- Bluetooth -----------------------------------------------------------
+  function scan() {
+    var options = {
+      acceptAllDevices: true,
+      optionalServices: [
+        SERVICE_UUID,
+        '0000ffe0-0000-1000-8000-00805f9b34fb',
+        '0000ffe5-0000-1000-8000-00805f9b34fb',
+        '0000fff1-0000-1000-8000-00805f9b34fb',
+        '0000fff2-0000-1000-8000-00805f9b34fb',
+        '0000fff3-0000-1000-8000-00805f9b34fb',
+        '0000fff4-0000-1000-8000-00805f9b34fb',
+        '0000fff5-0000-1000-8000-00805f9b34fb',
+        'heart_rate',
+        'battery_service',
+        'device_information'
+      ]
+    };
+    $('action-line').textContent = 'Recherche en cours…';
+    navigator.bluetooth.requestDevice(options).then(function (picked) {
+      device = picked;
+      log('→ appareil choisi : ' + (device.name || '(sans nom)') + ' ' + device.id);
+      $('action-line').textContent = 'Connexion…';
+      return device.gatt.connect();
+    }).then(function () {
+      showDevice();
+      log('→ connecté');
+      $('action-line').textContent = 'Lecture des services…';
+      return device.gatt.getPrimaryServices();
+    }).then(function (services) {
+      var promises = services.map(function (service) { return service.getCharacteristics(); });
+      return Promise.all(promises).then(function (lists) {
+        lists.forEach(function (list, index) { services[index].characteristics = list; });
+        return services;
+      });
+    }).then(function (services) {
+      showServices(services);
+      services.forEach(function (service) {
+        service.characteristics.forEach(function (characteristic) {
+          if (characteristic.uuid === WRITE_UUID) writeChar = characteristic;
+          if (characteristic.uuid === NOTIFY_UUID) notifyChar = characteristic;
+        });
+      });
+      if (!writeChar || !notifyChar) {
+        $('action-line').innerHTML = '<span class="ko">fff6/fff7 introuvables.</span> Le protocole attendu n\'est pas celui que ce bracelet expose : envoie le tableau ci-dessus, il suffit à adapter le code.';
+        log('→ attention : service fff0 absent ou incomplet');
+        refresh();
+        return;
+      }
+      $('action-line').innerHTML = '<span class="ok">fff0/fff6/fff7 trouvés.</span> Le protocole attendu existe sur ce bracelet.';
+      return listen();
+    }).catch(function (error) {
+      log('→ erreur : ' + (error && error.message ? error.message : error));
+      $('action-line').innerHTML = '<span class="ko">' + (error && error.message ? error.message : 'connexion impossible') + '</span>';
+      refresh();
+    });
+  }
+
+  function listen() {
+    if (listening) return Promise.resolve();
+    listening = true;
+    notifyChar.addEventListener('characteristicvaluechanged', function (event) {
+      var value = event.target.value;
+      var bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+      log('← ' + hex(bytes));
+      notifications.push({ bytes: bytes, at: Date.now() });
+    });
+    return notifyChar.startNotifications().then(function () { log('→ notifications activées sur fff7'); });
+  }
+
+  function write(bytes, label) {
+    if (!writeChar) return Promise.reject(new Error('pas de caractéristique d\'écriture'));
+    log('→ ' + label + ' : ' + hex(bytes));
+    var attempt = writeChar.properties.indexOf('writeWithoutResponse') >= 0 && writeChar.properties.indexOf('write') < 0
+      ? writeChar.writeValueWithoutResponse(bytes)
+      : writeChar.writeValueWithResponse(bytes);
+    return attempt.catch(function () {
+      return writeChar.properties.indexOf('writeWithoutResponse') >= 0
+        ? writeChar.writeValueWithoutResponse(bytes)
+        : writeChar.writeValueWithResponse(bytes);
+    });
+  }
+
+  function collect(ms) {
+    var start = Date.now();
+    notifications = [];
+    return new Promise(function (resolve) {
+      setTimeout(function () {
+        resolve(notifications.filter(function (item) { return item.at >= start; }));
+      }, ms);
+    });
+  }
+
+  function addRecords(records) {
+    var added = 0;
+    records.forEach(function (record) {
+      var exists = decoded.some(function (item) {
+        return item.metric === record.metric && item.recordId === record.recordId && item.measuredAt === record.measuredAt;
+      });
+      if (!exists) { decoded.push(record); added += 1; }
+    });
+    if (added) { showDecoded(); log('→ ' + added + ' mesure(s) décodée(s)'); }
+    return added;
+  }
+
+  function readOnce(command, label) {
+    return write(frame(command, [MODE_RECENT]), label)
+      .then(function () { return collect(5000); })
+      .then(function (received) {
+        if (!received.length) { log('→ aucune notification reçue'); return; }
+        received.forEach(function (item) { addRecords(parsePage(item.bytes, command).records); });
+      });
+  }
+
+  function readHistory(command, label) {
+    var pages = 0, added = 0;
+    notifications = [];
+    function page() {
+      pages += 1;
+      var request = pages === 1 ? frame(command, [MODE_RECENT]) : frame(command, [MODE_CONTINUE]);
+      return write(request, label + ' page ' + pages).then(function () {
+        return collect(pages === 1 ? 4000 : 2500);
+      }).then(function (received) {
+        var ended = false;
+        received.forEach(function (item) {
+          var parsed = parsePage(item.bytes, command);
+          added += addRecords(parsed.records).length ? parsed.records.length : 0;
+          if (parsed.ended) ended = true;
+        });
+        if (received.length === 0 && pages > 1) ended = true;
+        if (ended || pages >= 20) { log('→ fin de l\'historique après ' + pages + ' page(s)'); return; }
+        return page();
+      });
+    }
+    return page();
+  }
+
+  function sendToApp() {
+    var stored = [];
+    try { stored = JSON.parse(localStorage.getItem(STORE_KEY) || '[]'); } catch (error) { stored = []; }
+    decoded.forEach(function (record) {
+      var stamp = new Date(record.measuredAt).toISOString();
+      var exists = stored.some(function (item) {
+        return item.measured_at === stamp && item.measurement_type === record.metric && Number(item.value) === record.value;
+      });
+      if (!exists) stored.push({ measurement_type: record.metric, value: record.value, measured_at: stamp, record_id: record.recordId });
+    });
+    localStorage.setItem(STORE_KEY, JSON.stringify(stored.slice(-500)));
+    $('send-line').innerHTML = '<span class="ok">' + decoded.length + ' mesure(s) enregistrée(s).</span> Ouvre « Ma santé » : elles apparaissent avec la source « Appareil ».';
+  }
+
+  // ---- wiring --------------------------------------------------------------
+  supported();
+  $('scan').addEventListener('click', scan);
+  $('disconnect').addEventListener('click', function () {
+    if (device && device.gatt.connected) device.gatt.disconnect();
+    writeChar = null; notifyChar = null; listening = false;
+    showDevice(); refresh();
+  });
+  $('settime').addEventListener('click', function () {
+    write(timeFrame(new Date()), 'heure').then(function () { log('→ heure envoyée'); });
+  });
+  $('readhr').addEventListener('click', function () { readOnce(CMD_HEART_RATE, 'lecture fréquence cardiaque'); });
+  $('readspo2').addEventListener('click', function () { readOnce(CMD_SPO2, 'lecture SpO2'); });
+  $('readhist').addEventListener('click', function () { readHistory(CMD_SPO2, 'historique SpO2'); });
+  $('send').addEventListener('click', function () {
+    var text = $('manual').value.replace(/[^0-9a-fA-F]/g, '');
+    if (text.length % 2 !== 0) { log('→ trame invalide'); return; }
+    var bytes = new Uint8Array(text.length / 2);
+    for (var i = 0; i < bytes.length; i += 1) bytes[i] = parseInt(text.substr(i * 2, 2), 16);
+    write(bytes, 'trame manuelle');
+  });
+  $('clearlog').addEventListener('click', function () { $('log').textContent = "(rien pour l'instant)"; });
+  $('send-app').addEventListener('click', sendToApp);
+  refresh();
+})();
+</script>
+</body>
+</html>

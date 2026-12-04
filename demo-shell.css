@@ -1,0 +1,24 @@
+/* Demo shell: keeps the phone layout readable in a desktop browser window. */
+html {
+  background: #eef3f8;
+}
+
+body {
+  background: #eef3f8;
+}
+
+#root {
+  max-width: 430px;
+  margin: 0 auto;
+  background: #ffffff;
+  box-shadow: 0 0 0 1px rgba(16, 54, 125, 0.08), 0 24px 60px rgba(16, 54, 125, 0.14);
+}
+
+@media (max-height: 940px) and (min-width: 600px) {
+  #root {
+    border-radius: 18px;
+    margin-top: 12px;
+    height: calc(100% - 24px);
+    overflow: hidden;
+  }
+}
