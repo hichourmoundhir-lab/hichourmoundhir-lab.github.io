@@ -118,6 +118,20 @@
     return out.join(' ');
   }
 
+  // Web Bluetooth hands back a BluetoothCharacteristicProperties object whose
+  // flags are booleans. Older examples show it as an array of strings, so both
+  // shapes are accepted here; anything else is reported as no property.
+  function propertyNames(props) {
+    if (!props) return [];
+    if (Array.isArray(props)) return props.slice();
+    var names = [];
+    ['broadcast', 'read', 'writeWithoutResponse', 'write', 'notify', 'indicate',
+      'authenticatedSignedWrites', 'reliableWrite', 'writableAuxiliaries'].forEach(function (key) {
+      if (props[key]) names.push(key);
+    });
+    return names;
+  }
+
   // ---- codec, identical to mobile/src/ble/j2208a/frames.ts -----------------
   function checksum(bytes) {
     var total = 0;
@@ -203,7 +217,7 @@
         var tr = document.createElement('tr');
         var isKey = characteristic.uuid === WRITE_UUID || characteristic.uuid === NOTIFY_UUID;
         tr.innerHTML = '<td class="mono">' + service.uuid + '</td><td class="mono">' + characteristic.uuid + '</td><td>' +
-          characteristic.properties.join(', ') + '</td><td>' + (isKey ? '<span class="ok">utilisé</span>' : '') + '</td>';
+          propertyNames(characteristic.properties).join(', ') + '</td><td>' + (isKey ? '<span class="ok">utilisé</span>' : '') + '</td>';
         body.appendChild(tr);
       });
     });
@@ -274,10 +288,15 @@
         return;
       }
       $('action-line').innerHTML = '<span class="ok">fff0/fff6/fff7 trouvés.</span> Le protocole attendu existe sur ce bracelet.';
-      return listen();
+      // Without this the read buttons stay disabled after a successful connect.
+      return listen().then(function () { refresh(); });
     }).catch(function (error) {
-      log('→ erreur : ' + (error && error.message ? error.message : error));
-      $('action-line').innerHTML = '<span class="ko">' + (error && error.message ? error.message : 'connexion impossible') + '</span>';
+      var message = error && error.message ? error.message : String(error);
+      log('→ erreur : ' + message);
+      var cancelled = (error && error.name === 'NotFoundError') || /cancel/i.test(message);
+      $('action-line').innerHTML = cancelled
+        ? '<span class="hint">Sélection annulée : aucune erreur. Relance « Rechercher un bracelet » et choisis le bracelet dans la liste.</span>'
+        : '<span class="ko">' + message + '</span>';
       refresh();
     });
   }
@@ -297,14 +316,19 @@
   function write(bytes, label) {
     if (!writeChar) return Promise.reject(new Error('pas de caractéristique d\'écriture'));
     log('→ ' + label + ' : ' + hex(bytes));
-    var attempt = writeChar.properties.indexOf('writeWithoutResponse') >= 0 && writeChar.properties.indexOf('write') < 0
-      ? writeChar.writeValueWithoutResponse(bytes)
-      : writeChar.writeValueWithResponse(bytes);
-    return attempt.catch(function () {
-      return writeChar.properties.indexOf('writeWithoutResponse') >= 0
+    var names = propertyNames(writeChar.properties);
+    var preferWithoutResponse = names.indexOf('writeWithoutResponse') >= 0 && names.indexOf('write') < 0;
+    var order = preferWithoutResponse ? ['without', 'with'] : ['with', 'without'];
+    function attempt(index) {
+      var call = order[index] === 'without'
         ? writeChar.writeValueWithoutResponse(bytes)
         : writeChar.writeValueWithResponse(bytes);
-    });
+      return call.catch(function (error) {
+        if (index === 0) return attempt(1);
+        throw error;
+      });
+    }
+    return attempt(0);
   }
 
   function collect(ms) {
